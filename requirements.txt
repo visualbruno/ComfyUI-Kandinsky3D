@@ -1,0 +1,20 @@
+# torch and torchvision are expected to be installed in the ComfyUI environment already.
+# The kandinsky3d_ops and FlexGEMM CUDA extensions are installed from wheels/ by install.py.
+diffusers>=0.35
+transformers>=4.57
+huggingface-hub>=0.34
+safetensors>=0.4
+numpy>=1.26
+Pillow>=10
+opencv-python
+trimesh>=4.5
+libigl>=2.6
+mapbox-earcut>=2.0
+numba
+psutil
+# BiRefNet background removal
+timm>=1.0
+kornia>=0.7
+einops>=0.8
+triton-windows>=3.3 ; sys_platform == "win32"
+triton>=3.3 ; sys_platform != "win32"

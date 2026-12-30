@@ -1,0 +1,35 @@
+[project]
+name = "comfyui-kandinsky3d"
+description = "ComfyUI nodes for Kandinsky3D: generate a detailed mesh from one image."
+version = "1.0.0"
+license = { file = "LICENSE" }
+dependencies = [
+    "diffusers>=0.35",
+    "transformers>=4.57",
+    "huggingface-hub>=0.34",
+    "safetensors>=0.4",
+    "numpy>=1.26",
+    "Pillow>=10",
+    "opencv-python",
+    "trimesh>=4.5",
+    "libigl>=2.6",
+    "mapbox-earcut>=2.0",
+    "numba",
+    "psutil",
+    "timm>=1.0",
+    "kornia>=0.7",
+    "einops>=0.8",
+    "triton-windows>=3.3 ; sys_platform == 'win32'",
+    "triton>=3.3 ; sys_platform != 'win32'",
+]
+
+[project.urls]
+Repository = "https://github.com/visualbruno/ComfyUI-Kandinsky3D"
+#  Used by Comfy Registry https://registry.comfy.org
+Documentation = "https://github.com/visualbruno/ComfyUI-Kandinsky3D/wiki"
+"Bug Tracker" = "https://github.com/visualbruno/ComfyUI-Kandinsky3D/issues"
+
+[tool.comfy]
+PublisherId = "visualbruno"
+DisplayName = "ComfyUI-Kandinsky3D"
+Icon = ""

@@ -1,0 +1,331 @@
+{
+  "id": "ad274b00-f2b1-4acc-8fae-24f18c2cb44a",
+  "revision": 0,
+  "last_node_id": 6,
+  "last_link_id": 6,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "pos": [
+        0,
+        240
+      ],
+      "size": [
+        420,
+        470
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            1
+          ]
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            2
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "example.png",
+        "image"
+      ],
+      "widgets_values_named": {
+        "image": "example.png",
+        "upload": "image"
+      }
+    },
+    {
+      "id": 2,
+      "type": "InvertMask",
+      "pos": [
+        460,
+        300
+      ],
+      "size": [
+        160,
+        26
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "mask",
+          "type": "MASK",
+          "link": 2
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            3
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "InvertMask"
+      }
+    },
+    {
+      "id": 3,
+      "type": "Kandinsky3DModelLoader",
+      "pos": [
+        280,
+        60
+      ],
+      "size": [
+        340,
+        106
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "kandinsky3d_model",
+          "type": "KANDINSKY3D_MODEL",
+          "links": [
+            4
+          ]
+        }
+      ],
+      "properties": {
+        "aux_id": "visualbruno/ComfyUI-Kandinsky3D",
+        "Node name for S&R": "Kandinsky3DModelLoader"
+      },
+      "widgets_values": [
+        "Kandinsky3D-geo",
+        "auto",
+        "model"
+      ],
+      "widgets_values_named": {
+        "model": "Kandinsky3D-geo",
+        "precision": "auto",
+        "offload": "model"
+      }
+    },
+    {
+      "id": 4,
+      "type": "Kandinsky3DImageToMesh",
+      "pos": [
+        670,
+        60
+      ],
+      "size": [
+        360,
+        270
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "kandinsky3d_model",
+          "type": "KANDINSKY3D_MODEL",
+          "link": 4
+        },
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 1
+        },
+        {
+          "name": "mask",
+          "shape": 7,
+          "type": "MASK",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mesh",
+          "type": "MESH",
+          "links": [
+            5
+          ]
+        },
+        {
+          "name": "conditioning_image",
+          "type": "IMAGE",
+          "links": [
+            6
+          ]
+        }
+      ],
+      "properties": {
+        "aux_id": "visualbruno/ComfyUI-Kandinsky3D",
+        "Node name for S&R": "Kandinsky3DImageToMesh"
+      },
+      "widgets_values": [
+        "2048",
+        42,
+        "fixed",
+        10,
+        20,
+        3.0,
+        600000
+      ],
+      "widgets_values_named": {
+        "resolution": "2048",
+        "seed": 42,
+        "control_after_generate": "fixed",
+        "steps": 10,
+        "coarse_steps": 20,
+        "guidance_scale": 3.0,
+        "target_faces": 600000
+      }
+    },
+    {
+      "id": 5,
+      "type": "SaveGLB",
+      "pos": [
+        1080,
+        60
+      ],
+      "size": [
+        560,
+        650
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "mesh",
+          "type": "MESH,FILE_3D_GLB,FILE_3D_GLTF,FILE_3D_OBJ,FILE_3D_FBX,FILE_3D_STL,FILE_3D_USDZ,FILE_3D_PLY,FILE_3D_SPLAT,FILE_3D_SPZ,FILE_3D_KSPLAT,FILE_3D_SPLAT_ANY,FILE_3D_POINT_CLOUD_ANY,FILE_3D",
+          "link": 5
+        }
+      ],
+      "outputs": [],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "SaveGLB"
+      },
+      "widgets_values": [
+        "3d/Kandinsky3D",
+        ""
+      ],
+      "widgets_values_named": {
+        "filename_prefix": "3d/Kandinsky3D",
+        "image": ""
+      }
+    },
+    {
+      "id": 6,
+      "type": "PreviewImage",
+      "pos": [
+        670,
+        380
+      ],
+      "size": [
+        360,
+        330
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 6
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": null
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "PreviewImage"
+      }
+    }
+  ],
+  "links": [
+    [
+      1,
+      1,
+      0,
+      4,
+      1,
+      "IMAGE"
+    ],
+    [
+      2,
+      1,
+      1,
+      2,
+      0,
+      "MASK"
+    ],
+    [
+      3,
+      2,
+      0,
+      4,
+      2,
+      "MASK"
+    ],
+    [
+      4,
+      3,
+      0,
+      4,
+      0,
+      "KANDINSKY3D_MODEL"
+    ],
+    [
+      5,
+      4,
+      0,
+      5,
+      0,
+      "MESH"
+    ],
+    [
+      6,
+      4,
+      1,
+      6,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.8,
+      "offset": [
+        80,
+        60
+      ]
+    }
+  },
+  "version": 0.4
+}
