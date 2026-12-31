@@ -31,11 +31,12 @@ MODEL_FILES = ["*.json", "*.safetensors"]
 DINOV3 = "facebook/dinov3-vith16plus-pretrain-lvd1689m"
 DINOV3_MIRROR = "visualbruno/dinov3-vith16plus-pretrain-lvd1689m"  # ungated, byte-identical copy of DINOV3
 BIREFNET = "ZhengPeng7/BiRefNet"
-# Detail latents per resolution. 32768 is the trained count, for a 2048³ surface; the others scale it
-# with the surface area.
-RESOLUTIONS = {"2048": 32768, "1536": 18432, "1024": 8192}
-# VRAM freed from other ComfyUI models before generating (measured peak plus headroom).
-VRAM_REQUIRED = 14 * 1024**3
+TRAINED_TOKENS = 32768
+# Also rejects the "1024", "1536" and "2048" saved by workflows from when this input was a resolution.
+MIN_TOKENS = 4096
+MAX_TOKENS = 65536
+# VRAM freed from other ComfyUI models before generating (measured peak at MAX_TOKENS plus headroom).
+VRAM_REQUIRED = 16 * 1024**3
 
 Kandinsky3DModel = IO.Custom("KANDINSKY3D_MODEL")
 
@@ -180,11 +181,12 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
             inputs=[
                 Kandinsky3DModel.Input("kandinsky3d_model"),
                 IO.Image.Input("image", tooltip="Reference image. Each batch item produces one mesh."),
-                IO.Combo.Input(
-                    "resolution", options=list(RESOLUTIONS), default="2048",
-                    tooltip="Amount of surface detail (32768, 18432 or 8192 latents). 2048 is what the model was "
-                            "trained for. 1536 is about twice as fast, with softer small patterns. 1024 is a rough "
-                            "preview.",
+                IO.Int.Input(
+                    "tokens", default=TRAINED_TOKENS, min=MIN_TOKENS, max=MAX_TOKENS, step=1024,
+                    tooltip="Number of points on the surface that describe its detail. 32768 is what the model was "
+                            "trained for. 18432 is about twice as fast, with softer small patterns. 8192 is a rough "
+                            "preview. More than 32768 is experimental and much slower, and should only help dense "
+                            "objects: the console shows how many surface cells the object has.",
                 ),
                 IO.Int.Input("seed", default=42, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
                 IO.Int.Input("steps", default=10, min=1, max=100,
@@ -203,7 +205,7 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, kandinsky3d_model, image, resolution, seed, steps, coarse_steps, guidance_scale, mask=None) -> IO.NodeOutput:
+    def execute(cls, kandinsky3d_model, image, tokens, seed, steps, coarse_steps, guidance_scale, mask=None) -> IO.NodeOutput:
         pipe = kandinsky3d_model
         masks = None if mask is None else mask.reshape(-1, *mask.shape[-2:])
         if masks is not None and len(masks) not in (1, len(image)):
@@ -222,7 +224,7 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
                     source = pipe.remove_background(source)
                 verts, tris, preview = pipe(
                     source, seed=(seed + index) % 2**64, steps=steps, coarse_steps=coarse_steps,
-                    guidance_scale=guidance_scale, num_tokens=RESOLUTIONS[resolution],
+                    guidance_scale=guidance_scale, num_tokens=tokens,
                     on_step=lambda: pbar.update(1),
                     check_interrupt=mm.throw_exception_if_processing_interrupted,
                 )

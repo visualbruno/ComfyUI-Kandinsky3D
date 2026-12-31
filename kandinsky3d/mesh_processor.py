@@ -1,11 +1,14 @@
 """Mesh steps between the two stages: coarse mesh to detail anchors."""
 
+import logging
 import math
 from dataclasses import dataclass
 from typing import Optional
 
 import torch
 import trimesh
+
+log = logging.getLogger("ComfyUI-Kandinsky3D")
 
 # Detail-frame margin after coarse surface normalization.
 SOURCE_SHRINK = 1 - 2 * math.sqrt(3) / 256
@@ -20,6 +23,7 @@ def get_vox_queries(vox_idx, n_queries: int = 4096, res: int = 128, generator=No
 
     vox_idx = vox_idx.int().unique(dim=0)
     vox_pcd = (vox_idx.float() + 0.5) / res * 2 - 1
+    log.info("Kandinsky3D: %d tokens for %d surface cells", n_queries, len(vox_idx))
 
     if len(vox_pcd) >= n_queries:
         fps_idx = voxel_fps(vox_idx, n_queries, res)

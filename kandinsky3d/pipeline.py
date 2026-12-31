@@ -157,7 +157,7 @@ class Kandinsky3DPipeline:
 
         The mesh is the full-resolution surface, in RAM, with at most about MAX_FACES triangles.
 
-        num_tokens: detail latents (32768 in the checkpoint); fewer are faster and less detailed.
+        num_tokens: exact number of detail latents (32768 in the checkpoint); fewer are faster and less detailed.
         None takes the checkpoint's value for steps and guidance.
         on_step is called after every sampling step of both stages; check_interrupt may raise to cancel.
         """

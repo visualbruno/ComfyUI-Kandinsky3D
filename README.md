@@ -55,10 +55,13 @@ INT8 saves memory, not time. Sampling needs about 4 GB less VRAM and is about 8%
 
 ### Image to Mesh parameters
 
-- **resolution**: how much surface detail is generated. The surface is always extracted on a 2048³ grid; this sets the number of latents that describe it.
-  - `2048` (32,768 latents) is what the model was trained for.
-  - `1536` (18,432) is about twice as fast. Faces and hands stay clean, small patterns get softer.
-  - `1024` (8,192) is a rough preview.
+- **tokens**: how much surface detail is generated. The surface is always extracted on a 2048³ grid; this sets the exact number of points on the object that describe it, from 4,096 to 65,536.
+  - `32768` (default) is what the model was trained for.
+  - `18432` is about twice as fast. Faces and hands stay clean, small patterns get softer.
+  - `8192` is a rough preview.
+  - More than `32768` is experimental, and its effect on quality is untested. It should only help objects with more surface cells than that, such as foliage; the console shows the object's count. One detail step takes about 2 times longer at `49152` and 3.4 times longer at `65536`, which needs about 15 GB of VRAM.
+
+  This input replaces `resolution`. In workflows saved before the change, set it again: `2048` is now `32768`, `1536` is `18432` and `1024` is `8192`.
 - **steps**: detail steps. Upstream uses 30. 10 (default) gave practically the same mesh in our test.
 - **coarse_steps**: coarse steps, which set the overall shape. Upstream uses 50. 20 (default) gives a slightly different shape of similar quality, much like another seed.
 - **guidance_scale**: how closely both stages follow the image. 0 turns guidance off.
@@ -76,10 +79,10 @@ A leafy tree can have over 100 million triangles. Meshes above 20 million are re
 
 Measured in ComfyUI on an RTX 3080 Laptop (16 GB) with the default steps, for one image including model loading:
 
-| Resolution | Precision | Coarse sampling | Detail sampling | Decoding | Total |
+| Tokens | Precision | Coarse sampling | Detail sampling | Decoding | Total |
 | --- | --- | --- | --- | --- | --- |
-| `2048` | `auto` (FP16) | 51 s | 335 s | 40 s | 7 min 24 s |
-| `1536` | `int8` | 45 s | 138 s | 24 s | 3 min 46 s |
+| `32768` | `auto` (FP16) | 51 s | 335 s | 40 s | 7 min 24 s |
+| `18432` | `int8` | 45 s | 138 s | 24 s | 3 min 46 s |
 
 ## Example workflow
 

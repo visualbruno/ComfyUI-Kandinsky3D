@@ -177,7 +177,7 @@
         "Node name for S&R": "Kandinsky3DImageToMesh"
       },
       "widgets_values": [
-        "2048",
+        32768,
         42,
         "fixed",
         10,
@@ -185,7 +185,7 @@
         3.0
       ],
       "widgets_values_named": {
-        "resolution": "2048",
+        "tokens": 32768,
         "seed": 42,
         "control_after_generate": "fixed",
         "steps": 10,
