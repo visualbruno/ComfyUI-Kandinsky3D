@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-kandinsky3d"
 description = "ComfyUI nodes for Kandinsky3D: generate a detailed mesh from one image."
-version = "1.0.0"
+version = "1.0.1"
 license = { file = "LICENSE" }
 dependencies = [
     "diffusers>=0.35",
