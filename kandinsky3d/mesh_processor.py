@@ -1,10 +1,9 @@
-"""Mesh steps between and after the two stages: coarse mesh to detail anchors, detail mesh cleanup."""
+"""Mesh steps between the two stages: coarse mesh to detail anchors."""
 
 import math
 from dataclasses import dataclass
 from typing import Optional
 
-import numpy as np
 import torch
 import trimesh
 
@@ -90,19 +89,6 @@ def rotate_vertices(verts):
     return verts
 
 
-def cleanup_mesh(vertices, faces):
-    """Remove exact degeneracies/duplicate-only components; deduplicate and compact."""
-    faces = faces[(faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])]
-    points = vertices[faces].astype(np.float64)
-    faces = faces[np.any(np.cross(points[:, 1] - points[:, 0], points[:, 2] - points[:, 0]) != 0, axis=1)]
-    canonical, first, counts = np.unique(np.sort(faces, axis=1), axis=0, return_index=True, return_counts=True)
-    uses = np.bincount(faces.reshape(-1), minlength=len(vertices))
-    isolated = (counts > 1) & (uses[canonical] == counts[:, None]).all(axis=1)
-    faces = faces[np.sort(first[~isolated])]
-    used, inverse = np.unique(faces, return_inverse=True)
-    return vertices[used], inverse.reshape(-1, 3)
-
-
 @dataclass
 class DetailAnchors:
     """Detail-stage anchor points derived from the coarse mesh.
@@ -156,40 +142,3 @@ def coarse_mesh_to_anchors(
         margin=torch.tensor(SOURCE_MARGIN, dtype=torch.float32),
         coarse_mesh=coarse_mesh,
     )
-
-
-@torch.no_grad()
-def finalize_detail_mesh(
-    vertices: torch.Tensor,
-    faces: torch.Tensor,
-    *,
-    postprocess: Optional[dict] = None,
-    deadline: Optional[float] = None,
-    return_orig_mesh: bool = False,
-) -> trimesh.Trimesh:
-    """Repair/decimate on CUDA, rotate into the export frame and drop degenerate faces."""
-    from .ops.mesh import check_mesh_deadline
-    from .ops.repair_ops import postprocess_mesh_cuda
-    from .utils.torch_utils import flush
-
-    if len(vertices) <= 4 or len(faces) < 4:
-        raise RuntimeError("Geometry decode returned an empty or placeholder mesh")
-    if not torch.isfinite(vertices).all():
-        raise RuntimeError("Geometry decode returned non-finite vertices")
-    verts, faces = postprocess_mesh_cuda(
-        vertices, faces, return_orig_mesh=return_orig_mesh, deadline=deadline, **(postprocess or {}),
-    )
-    if len(verts) <= 4 or len(faces) < 4:
-        raise RuntimeError("Geometry postprocess returned an empty or placeholder mesh")
-    verts = rotate_vertices(verts.float())
-    faces = faces.int()
-
-    verts_np = verts.detach().cpu().numpy()
-    faces_np = faces.detach().cpu().numpy()
-    del verts, faces
-    flush()
-
-    verts_np, faces_np = cleanup_mesh(verts_np, faces_np)
-    mesh = trimesh.Trimesh(verts_np, faces_np, process=False, validate=False)
-    check_mesh_deadline(deadline, "mesh cleanup")
-    return mesh

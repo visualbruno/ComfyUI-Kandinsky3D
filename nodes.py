@@ -115,10 +115,9 @@ def _to_pil(image, mask):
     return Image.fromarray(np.dstack((rgb, alpha)))
 
 
-def _mesh_output(results):
-    vertices = [torch.from_numpy(np.asarray(result.vertices, dtype=np.float32)) for result in results]
-    faces = [torch.from_numpy(np.asarray(result.faces, dtype=np.int64)) for result in results]
-    if len(results) == 1:
+def _mesh_output(vertices, faces):
+    faces = [item.long() for item in faces]
+    if len(faces) == 1:
         return Types.MESH(vertices[0][None], faces[0][None])
     return pack_variable_mesh_batch(vertices, faces)
 
@@ -176,7 +175,8 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
             node_id="Kandinsky3DImageToMesh",
             display_name="Kandinsky3D Image to Mesh",
             category="Kandinsky3D",
-            description="Generates a detailed, untextured mesh from one image of an object.",
+            description="Generates a detailed, untextured mesh from one image of an object. It has up to 20 million "
+                        "triangles: connect it to Decimate Mesh to choose the final number.",
             inputs=[
                 Kandinsky3DModel.Input("kandinsky3d_model"),
                 IO.Image.Input("image", tooltip="Reference image. Each batch item produces one mesh."),
@@ -195,8 +195,6 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
                 IO.Float.Input("guidance_scale", default=3.0, min=0.0, max=20.0, step=0.1,
                                tooltip="How closely both stages follow the image. 0 turns guidance off, which "
                                        "is faster."),
-                IO.Int.Input("target_faces", default=600000, min=10000, max=5000000, step=10000,
-                             tooltip="The mesh is simplified to about this many triangles."),
                 IO.Mask.Input("mask", optional=True,
                               tooltip="White is the object. Without a mask, or with a blank one, the background is "
                                       "removed with BiRefNet. Load Image's MASK needs an Invert Mask first."),
@@ -205,8 +203,7 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, kandinsky3d_model, image, resolution, seed, steps, coarse_steps, guidance_scale, target_faces,
-                mask=None) -> IO.NodeOutput:
+    def execute(cls, kandinsky3d_model, image, resolution, seed, steps, coarse_steps, guidance_scale, mask=None) -> IO.NodeOutput:
         pipe = kandinsky3d_model
         masks = None if mask is None else mask.reshape(-1, *mask.shape[-2:])
         if masks is not None and len(masks) not in (1, len(image)):
@@ -214,7 +211,7 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
         device = mm.get_torch_device()
         pipe.to(device)
         pbar = comfy.utils.ProgressBar(len(image) * (steps + coarse_steps))
-        meshes, previews = [], []
+        vertices, faces, previews = [], [], []
         for index in range(len(image)):
             # Make room: other ComfyUI models leave the GPU if Kandinsky3D needs the space.
             mm.free_memory(VRAM_REQUIRED, device)
@@ -223,19 +220,20 @@ class Kandinsky3DImageToMesh(IO.ComfyNode):
                 source = _to_pil(image[index], None if masks is None else masks[index % len(masks)])
                 if source.mode != "RGBA":
                     source = pipe.remove_background(source)
-                mesh, preview = pipe(
+                verts, tris, preview = pipe(
                     source, seed=(seed + index) % 2**64, steps=steps, coarse_steps=coarse_steps,
-                    guidance_scale=guidance_scale, num_tokens=RESOLUTIONS[resolution], target_faces=target_faces,
+                    guidance_scale=guidance_scale, num_tokens=RESOLUTIONS[resolution],
                     on_step=lambda: pbar.update(1),
                     check_interrupt=mm.throw_exception_if_processing_interrupted,
                 )
             finally:
                 free_memory()
             log.info("Kandinsky3D mesh %d/%d: %d vertices, %d faces", index + 1, len(image),
-                     len(mesh.vertices), len(mesh.faces))
-            meshes.append(mesh)
+                     len(verts), len(tris))
+            vertices.append(verts)
+            faces.append(tris)
             previews.append(preview)
-        return IO.NodeOutput(_mesh_output(meshes), torch.stack(previews))
+        return IO.NodeOutput(_mesh_output(vertices, faces), torch.stack(previews))
 
 
 NODES = [Kandinsky3DModelLoader, Kandinsky3DImageToMesh]

@@ -2,7 +2,7 @@
 
 ComfyUI nodes for [Kandinsky3D](https://github.com/ai-forever/Kandinsky3D). They turn one image of an object into a detailed, untextured mesh. A coarse stage finds the overall shape, then a detail stage refines its surface on a 2048³ grid.
 
-Meshes use ComfyUI's native `MESH` type, so they go straight to **Save 3D Model** (`SaveGLB`) and the core mesh nodes. To color a mesh, connect it with the same image to **Direct3D-V3 Texture Mesh** from [ComfyUI-Direct3D-V3](https://github.com/visualbruno/ComfyUI-Direct3D-V3). Kandinsky3D's own texture model is not included.
+Meshes use ComfyUI's native `MESH` type, so they work with the core mesh nodes. Connect the mesh to **Decimate Mesh** to reduce it, then to **Save 3D Model** (`SaveGLB`). To color a mesh, connect it with the same image to **Direct3D-V3 Texture Mesh** from [ComfyUI-Direct3D-V3](https://github.com/visualbruno/ComfyUI-Direct3D-V3). Kandinsky3D's own texture model is not included.
 
 ## Requirements
 
@@ -46,7 +46,7 @@ INT8 saves memory, not time. Sampling needs about 4 GB less VRAM and is about 8%
 | Node | Purpose |
 | --- | --- |
 | **Load Kandinsky3D Model** | Prepares the pipeline. Weights are read only when a generation needs them. |
-| **Kandinsky3D Image to Mesh** | Takes an image and an optional mask. Outputs a `MESH`, plus the `conditioning_image` the model saw. |
+| **Kandinsky3D Image to Mesh** | Takes an image and an optional mask. Outputs a full-resolution `MESH`, plus the `conditioning_image` the model saw. |
 
 ### Loader options
 
@@ -62,10 +62,15 @@ INT8 saves memory, not time. Sampling needs about 4 GB less VRAM and is about 8%
 - **steps**: detail steps. Upstream uses 30. 10 (default) gave practically the same mesh in our test.
 - **coarse_steps**: coarse steps, which set the overall shape. Upstream uses 50. 20 (default) gives a slightly different shape of similar quality, much like another seed.
 - **guidance_scale**: how closely both stages follow the image. 0 turns guidance off.
-- **target_faces**: the mesh is simplified to about this many triangles.
 - **mask**: white is the object. Without a mask, or with a blank one, the node removes the background with BiRefNet. The `MASK` output of **Load Image** is inverted alpha, so pass it through **Invert Mask** first.
 
 Each image in a batch produces one mesh with seed + i.
+
+### Number of triangles
+
+The mesh keeps the full resolution of the surface, usually 10 to 20 million triangles. Reduce it with ComfyUI's **Decimate Mesh**, which takes a few seconds and can be run again with another target without generating again. 600,000 suits most objects. Foliage and other dense, thin structures need several million.
+
+A leafy tree can have over 100 million triangles. Meshes above 20 million are reduced to about that number before they are output, because Decimate Mesh can't fit more in 16 GB of VRAM.
 
 ### Timings
 

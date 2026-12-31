@@ -22,7 +22,7 @@ from triton.language.extra.cuda import libdevice
 
 from ..nn.layers.embeddings import get_positional_encoding
 from ..ops import sparse
-from ..utils.torch_utils import cuda_workspace
+from ..utils.torch_utils import cuda_workspace, trim_cache
 
 
 # Sorted lattice support and sparse upsampler tiles
@@ -237,7 +237,7 @@ def _members(
         tl.store(counts + idx, count, idx < N)
 
 
-def run_tiles(h, blocks, tiles_per_axis, size, pad):
+def run_tiles(h, blocks, tiles_per_axis, size, pad, output_device=None):
     count = torch.empty(len(h.coords), device=h.device, dtype=torch.int32)
     grid = (triton.cdiv(len(count), 256),)
     args = (len(count), h.coords.stride(0), tiles_per_axis, size, pad)
@@ -249,7 +249,8 @@ def run_tiles(h, blocks, tiles_per_axis, size, pad):
     boundaries = torch.arange(tiles_per_axis**3 + 1, device=h.device, dtype=torch.long) << 32
     offsets = torch.searchsorted(keys, boundaries).tolist()
     indexes = keys.int()
-    output = torch.empty_like(h.feats)
+    trim_cache(h.device, 2 * h.feats.nbytes)
+    output = torch.empty_like(h.feats, device=output_device)
     for tile, (start, end) in enumerate(zip(offsets, offsets[1:])):
         if start == end:
             continue
@@ -258,11 +259,12 @@ def run_tiles(h, blocks, tiles_per_axis, size, pad):
         x, y, z = (coords[:, 1:] // size).unbind(1)
         core = (((x * tiles_per_axis + y) * tiles_per_axis + z) == tile).nonzero().flatten()
         if len(core):
+            trim_cache(h.device, 1 << 30)
             layout = [slice(0, end - start)] if h.shape[0] == 1 else None
             sub = type(h)(h.feats[idx], coords, h.shape, layout=layout)
             for block in blocks:
                 sub = block(sub, res=tiles_per_axis * size)
-            output[idx[core]] = sub.feats[core]
+            output[idx[core].to(output.device)] = sub.feats[core].to(output.device)
     return output, None
 
 
@@ -1583,7 +1585,10 @@ def _complete(macro, old_keys, old_values, grid, iso, q):
 
 @torch.no_grad()
 def prepare_fmc(macro, old_keys, positions, values, cube2vidx, grid, iso, *, q=2):
-    """Complete and audit the field, then append indices without remapping old vertices."""
+    """Complete and audit the field, then append indices without remapping old vertices.
+
+    With positions=None, the corner keys of the completed field are returned in their place.
+    """
     from ..ops.grid import corner_keys_to_world
 
     additions = complete_field(macro, old_keys, values, grid, iso, q=q)
@@ -1618,7 +1623,7 @@ def prepare_fmc(macro, old_keys, positions, values, cube2vidx, grid, iso, *, q=2
             )
             added_indices = _fmc_indices(added, old_keys, new_keys, grid, cube2vidx.dtype)
             if positions is None:
-                positions = corner_keys_to_world(torch.cat((old_keys, new_keys)), grid, [-1.] * 3, [1.] * 3)
+                positions = torch.cat((old_keys, new_keys))
             else:
                 positions = torch.cat((positions, new_positions))
             result = (

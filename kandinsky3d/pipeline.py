@@ -19,9 +19,10 @@ from torch.nn.utils.stateless import _reparametrize_module
 
 from . import int8
 from .image import BackgroundRemover, ImageEncoder, prepare_canvas
-from .mesh_processor import coarse_mesh_to_anchors, finalize_detail_mesh
+from .mesh_processor import coarse_mesh_to_anchors, rotate_vertices
 from .models.autoencoders.autoencoder_hybrid import AutoencoderHybrid
 from .models.transformers.transformer_hybrid_flow import HybridFlowTransformerModel
+from .ops.mesh import simplify
 from .sampling import sample_flow_latents
 from .schedulers import KandinskyFlowMatchEulerScheduler
 
@@ -38,6 +39,9 @@ OFFLOAD_MODES = ("model", "disk")
 # The detail transformer is the largest model. The others need less VRAM than it does in INT8, so converting
 # the coarse one would only change the overall shape.
 INT8_MODEL = "transformer"
+# Only extreme meshes are reduced, to this many faces: a leafy tree has over 100 million, too many for ComfyUI's
+# Decimate Mesh on 16 GB. Other objects usually have 10 to 20 million.
+MAX_FACES = 20_000_000
 ANCHOR_SEED = 42  # upstream samples the detail anchors with a fixed seed
 
 
@@ -76,7 +80,6 @@ class Kandinsky3DPipeline:
         self.offload = offload
         self.local_files_only = local_files_only
         self.device = torch.device("cuda")
-        self.postprocess = _read_json(self.repo / "postprocessing_config.json")
         self._canvas = _read_json(self.repo / "image_processor" / "preprocessor_config.json")
         self._models = {}
 
@@ -149,11 +152,13 @@ class Kandinsky3DPipeline:
 
     @torch.inference_mode()
     def __call__(self, image, *, seed=42, steps=None, coarse_steps=None, guidance_scale=None, num_tokens=None,
-                 target_faces=None, on_step=None, check_interrupt=None):
-        """Generate one mesh from an RGBA PIL image. Return (trimesh.Trimesh, conditioning image [H, W, 3]).
+                 on_step=None, check_interrupt=None):
+        """Generate one mesh from an RGBA PIL image. Return (vertices, faces, conditioning image [H, W, 3]).
+
+        The mesh is the full-resolution surface, in RAM, with at most about MAX_FACES triangles.
 
         num_tokens: detail latents (32768 in the checkpoint); fewer are faster and less detailed.
-        None takes the checkpoint's value for steps, guidance and faces.
+        None takes the checkpoint's value for steps and guidance.
         on_step is called after every sampling step of both stages; check_interrupt may raise to cancel.
         """
         if image.mode != "RGBA":
@@ -194,8 +199,11 @@ class Kandinsky3DPipeline:
                 detail = vae.decode(latents, anchors)
             vertices, faces = detail.vertices[0], detail.faces[0]
             del detail, latents, anchors
-            postprocess = dict(self.postprocess)
-            if target_faces is not None:
-                postprocess["n_faces"] = int(target_faces)
-            mesh = finalize_detail_mesh(vertices, faces, postprocess=postprocess)
-        return mesh, torch.from_numpy(canvas[..., :3]).float()
+            if len(faces) < 4 or not torch.isfinite(vertices).all():
+                raise RuntimeError("Geometry decode returned an empty or invalid mesh")
+            if len(faces) > MAX_FACES:
+                log.info("Kandinsky3D: reducing a very dense mesh of %d faces", len(faces))
+                torch.cuda.empty_cache()
+                vertices, faces = simplify(vertices, faces, MAX_FACES, max_iters=512)
+            vertices, faces = rotate_vertices(vertices).cpu(), faces.cpu()
+        return vertices, faces, torch.from_numpy(canvas[..., :3]).float()

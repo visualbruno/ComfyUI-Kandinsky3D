@@ -1,6 +1,6 @@
 
 from ...errors import GeometryDecodeError
-from ...utils.torch_utils import cuda_workspace, flush
+from ...utils.torch_utils import cuda_workspace, flush, trim_cache
 from itertools import product
 from typing import Any, Dict, List, Mapping, Tuple
 import numpy as np
@@ -127,38 +127,39 @@ class SparseUpsample(torch.nn.Module):
             self.skip = Linear(dim, out_dim, bias=False)
 
 
-    def forward(self, x: sp.SparseTensor):
+    def _children(self, x: sp.SparseTensor, child_ids, rows=None, count=None):
+        """Project parents to their kept children. rows: position of each child in a tensor of `count` rows.
 
-        w = self.weight
-        w = w.type_as(x.feats)
-
-        # A fragmented occupancy cache may not fit the contiguous projection
-        # and its gathered child rows, even with ample unused reserved memory.
-        projected = len(x.feats) * w.size(0) * w.element_size()
-        if x.feats.is_cuda and 2 * projected > torch.cuda.mem_get_info(x.device)[0]:
-            torch.cuda.empty_cache()
-        h = torch.nn.functional.linear(x.feats, w, self.bias.type_as(w))
-        h = h.view(h.shape[0] * self.patch_size * self.patch_size * self.patch_size, self.out_dim)
-
-        spatial_cache = x.get_spatial_cache()
-        if "up_widx" in spatial_cache and "up_coords" in spatial_cache:
-            feats = h[spatial_cache["up_widx"]]
-            coords = spatial_cache["up_coords"]
+        Projecting all eight children of every parent at once takes several times the memory of the result.
+        """
+        out, n = None, self.patch_size ** 3
+        w = self.weight.type_as(x.feats)
+        for start in range(0, len(child_ids), 1 << 20):
+            ids = child_ids[start:start + (1 << 20)]
+            parents = ids // n
+            # Children and parents are both in lattice order, so a chunk needs a short range of parents.
+            first, last = parents.min().item(), parents.max().item() + 1
+            source = x.feats[first:last]
+            h = torch.nn.functional.linear(source, w, self.bias.type_as(w)).view(-1, self.out_dim)[ids - first * n]
             if self.use_skip:
-                # Project each parent once before gathering repeated child rows.
-                if torch.is_grad_enabled():
-                    fskip = self.skip(x.feats)[spatial_cache["up_widx"] // (self.patch_size * self.patch_size * self.patch_size)]
-                    feats = fskip + feats
-                else:
-                    # Inference needs neither the expanded parent tensor nor a
-                    # second full child tensor for the skip branch.
-                    del h
-                    parent_skip = self.skip(x.feats)
-                    for start in range(0, len(feats), 262144):
-                        stop = start + 262144
-                        parents = spatial_cache["up_widx"][start:stop] // self.patch_size ** 3
-                        feats[start:stop] = parent_skip[parents] + feats[start:stop]
+                h = self.skip(source)[parents - first] + h
+            if out is None:
+                out = h.new_zeros((len(child_ids) if count is None else count, self.out_dim))
+            out[slice(start, start + len(ids)) if rows is None else rows[start:start + len(ids)]] = h
+        return out
+
+    def forward(self, x: sp.SparseTensor, dilated_coords=None, dilated_rows=None):
+        """dilated_coords: optional superset of the children; the added voxels get zero features."""
+        spatial_cache = x.get_spatial_cache()
+        if dilated_coords is not None:
+            feats = self._children(x, spatial_cache["up_widx"], dilated_rows, len(dilated_coords))
+            return sp.SparseTensor(feats, dilated_coords)
+        if "up_widx" in spatial_cache and "up_coords" in spatial_cache:
+            feats = self._children(x, spatial_cache["up_widx"])
+            coords = spatial_cache["up_coords"]
         else:
+            w = self.weight.type_as(x.feats)
+            h = torch.nn.functional.linear(x.feats, w, self.bias.type_as(w)).view(-1, self.out_dim)
             coords = x.coords.clone()
             cube_shifts = torch.nonzero(torch.ones([self.patch_size, self.patch_size, self.patch_size], device=coords.device, dtype=coords.dtype))
             cube_shifts = torch.cat([torch.zeros_like(cube_shifts[:, :1]), cube_shifts], dim=-1)
@@ -712,10 +713,6 @@ class HybridUpsampler(ModelMixin, ConfigMixin):
         return tuple(self.config.up_dims)
 
     @property
-    def voxel_limits(self) -> Tuple[int, ...]:
-        return tuple(self.config.voxel_limits)
-
-    @property
     def occ_res(self) -> int:
         return self.config.occ_res
 
@@ -801,7 +798,9 @@ class HybridUpsampler(ModelMixin, ConfigMixin):
         if (getattr(self, "fast_fmc", False) and not torch.is_grad_enabled()
                 and h.coords.is_contiguous() and 0 < len(h.coords) < 2**28
                 and curr_res % up_chunks == 0 and 2 * padding < chunk_size):
-            return decode_ops.run_tiles(h, blocks, up_chunks, chunk_size, padding)
+            # Without room for both the input and the output, collect the output in RAM.
+            tight = room < (1.5 + 6 / up_chunks**2) * h.feats.nbytes
+            return decode_ops.run_tiles(h, blocks, up_chunks, chunk_size, padding, "cpu" if tight else None)
 
         hx, hy, hz = h.coords[:, 1:].unbind(dim=-1)
 
@@ -885,24 +884,24 @@ class HybridUpsampler(ModelMixin, ConfigMixin):
             zip(self.up_blocks, self.ups, self.prunes)
         ):
 
-            h = up(h)
             curr_res = self.res * (1 << layer_idx)
 
             if self.up_dilation > 0 and layer_idx > 0: # dilation for layer 0 done before with occupancy decoder
-                dcoords, orig_idx = self._extend_coords(
-                    h.coords, B, self.up_dilation, curr_res
+                dcoords, rows = self._extend_coords(
+                    h.get_spatial_cache("up_coords"), B, self.up_dilation, curr_res
                 )
-                dfeats = h.feats.new_zeros((len(dcoords), h.feats.shape[-1]))
-                dfeats.scatter_add_(0, orig_idx[:, None].expand_as(h.feats), h.feats)
-                h = sp.SparseTensor(dfeats, dcoords, h.shape)
-                del dfeats, dcoords, orig_idx
-
+                trim_cache(device, 2 * len(dcoords) * up.out_dim * 2)
+                h = up(h, dcoords, rows)
+                del dcoords, rows
+            else:
+                h = up(h)
 
             # Reuse cached CUDA blocks until mesh extraction releases them.
             if self.up_chunks > 1 and len(blocks):
                 chunk_feats, chunk_order = self.chunked_upsample(h, blocks, layer_idx)
                 h = h.replace(chunk_feats if chunk_order is None else chunk_feats[chunk_order])
                 del chunk_feats, chunk_order
+                h.feats = h.feats.to(device)  # The input is freed by now.
             else:
                 for block_idx, block in enumerate(blocks):
                     h = block(h)
@@ -913,11 +912,9 @@ class HybridUpsampler(ModelMixin, ConfigMixin):
 
                 occ_mask = logits > self.prune_thresholds[layer_idx]
                 active_voxels = occ_mask.sum(dtype=torch.int64).item()
-                if layer_idx < len(self.voxel_limits) and (
-                    active_voxels > self.voxel_limits[layer_idx] or active_voxels == 0
-                ):
-                    raise GeometryDecodeError("upsampler_pruning", count=active_voxels,
-                                              limit=self.voxel_limits[layer_idx], layer=layer_idx)
+                # Upstream also rejects counts above voxel_limits. Dense objects such as trees exceed them.
+                if active_voxels == 0:
+                    raise GeometryDecodeError("upsampler_empty", count=0, limit=1, layer=layer_idx)
 
                 up_coords, up_hidx = self._get_up_coords(h.coords, occ_mask, curr_res * 2)
                 h.register_spatial_cache("up_coords", up_coords)

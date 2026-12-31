@@ -13,6 +13,39 @@ def fmc(vpos, vsdf, cube2vidx, iso: float = 0.0):
     )[:2]
 
 
+def fmc_chunked(positions, vsdf, cube2vidx, iso: float = 0.0, chunk_size: int = 1 << 22):
+    """Same mesh as fmc(), without its scratch of about 320 bytes per cube.
+
+    positions(ids) returns the coordinates of sorted corner ids. cube2vidx may be in RAM.
+    """
+    edge_keys, verts, faces, offset = [], [], [], 0
+    for cubes in cube2vidx.split(chunk_size):
+        ids, local = torch.unique(cubes.to(vsdf.device).long(), return_inverse=True)
+        v, f, edges = _libmesh.fmc_forward(positions(ids).contiguous(), vsdf[ids].contiguous(), local.contiguous(), iso)
+        # A vertex is one lattice edge. Chunks repeat the vertices of the edges they share.
+        edge_keys.append(ids[edges[:, 0]] * len(vsdf) + ids[edges[:, 1]])
+        verts.append(v)
+        faces.append((f + offset).int())
+        offset += len(v)
+        del ids, local, v, f, edges
+    if not offset:
+        return vsdf.new_empty((0, 3)), torch.empty((0, 3), dtype=torch.int32, device=vsdf.device)
+    torch.cuda.empty_cache()
+    unique_keys, index = torch.unique(torch.cat(edge_keys), return_inverse=True)
+    del edge_keys
+    merged = torch.empty((len(unique_keys), 3), dtype=torch.float32, device=vsdf.device)
+    del unique_keys
+    start = 0
+    for i, v in enumerate(verts):
+        merged[index[start:start + len(v)]] = v
+        start += len(v)
+        verts[i] = None
+    index = index.int()
+    for i, f in enumerate(faces):
+        faces[i] = index[f]
+    return merged, torch.cat(faces)
+
+
 def voxel_fps(voxels, count, resolution):
     return _libmesh.voxel_fps(voxels.contiguous(), count, resolution)
 
@@ -101,7 +134,7 @@ def simplify(verts, faces, n_faces=200000, max_iters=10000, *, deadline=None, mu
         return verts, faces
     
     verts = verts.float().clone().contiguous()
-    faces = faces.int().clone().contiguous()
+    faces = faces.int().contiguous()
     # Full QEM peaks near 435 bytes/face on the 2048 mech.
     limit = max(8, cuda_workspace(verts.device) // 512)
     if len(faces) > limit and n_faces < len(faces):
@@ -115,6 +148,6 @@ def simplify(verts, faces, n_faces=200000, max_iters=10000, *, deadline=None, mu
             return verts, faces
     remaining = check_mesh_deadline(deadline, "mesh simplification")
     budget = -1.0 if remaining is None else remaining
-    verts, faces = _libmesh.simplify(verts, faces, n_faces, max_iters, budget, multiwave_qem)
+    verts, faces = _libmesh.simplify(verts, faces.clone(), n_faces, max_iters, budget, multiwave_qem)
     check_mesh_deadline(deadline, "mesh simplification")
     return verts, faces

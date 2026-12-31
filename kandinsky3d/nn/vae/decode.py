@@ -144,10 +144,6 @@ class GeometryDecodeBackend:
         active_occ = full_occ_coords[occ_logits > self.occ_threshold]
         active_coords = self._project_active_coords(active_occ, self.occ_res, self.res)
 
-        if len(active_coords) > self.upsampler.voxel_limits[0] // 2:
-            raise GeometryDecodeError("occupancy_projection", count=len(active_coords),
-                                      limit=self.upsampler.voxel_limits[0] // 2)
-
         if len(active_coords) < 4:
             raise GeometryDecodeError("occupancy_empty", count=len(active_coords), limit=4)
 

@@ -14,10 +14,10 @@ from ...ops.grid import corner_keys_to_world, sparse_cube_keys
 from ...ops.decode_ops import (
     CellRepairError, fmc_corner_indices, field_support, prepare_fmc_or_skip, surface_cube_indices,
 )
-from ...ops.mesh import fmc
+from ...ops.mesh import fmc, fmc_chunked
 from ...ops.sparse import pcd_knn
 
-from ...utils.torch_utils import cuda_workspace, flush
+from ...utils.torch_utils import cuda_workspace, flush, trim_cache
 from ...models.modeling_outputs import HybridDecoderOutput, TriangleMesh
 
 
@@ -132,6 +132,9 @@ class SparseFieldMeshExtractor:
         sp_coords: torch.Tensor,
         sp_feats: torch.Tensor,
     ):
+        # Building the cube and corner lists takes about 200 bytes per voxel.
+        workspace = 200 * len(sp_coords)
+        trim_cache(sp_coords.device, workspace)
         sp_pcd = (sp_coords[:, 1:].float() + 0.5) / self.fine_res * 2 - 1
 
         cell_coords = sp_coords
@@ -150,13 +153,19 @@ class SparseFieldMeshExtractor:
 
         eval_grid_res = self.eval_grid_res
 
+        trim_cache(sp_coords.device, workspace)
         corners, cube2vidx = fmc_corner_indices(
             sp_coords, cubes, self._cube_res, eval_grid_res, self.fast_fmc
         )
         if cube2vidx is not None:
             cubes = None
 
-        v_pos = corner_keys_to_world(corners, eval_grid_res, [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
+        def positions(keys):
+            return corner_keys_to_world(keys, eval_grid_res, [-1.0, -1.0, -1.0], [1.0, 1.0, 1.0])
+
+        # A deferred cube map means memory is short: compute positions chunk by chunk.
+        n_corners = len(corners)
+        v_pos = positions(corners) if cubes is None else None
         if not self.fmc_cell_repair and cube2vidx is not None:
             corners = None
         flush(generation=0)
@@ -164,11 +173,18 @@ class SparseFieldMeshExtractor:
         with torch.no_grad():
             # Reserve both the SDF chunks and their concatenation. Budget 3 KiB
             # per query for projections, attention and the field MLP.
-            available = cuda_workspace(v_pos.device) - 8 * len(v_pos)
+            available = cuda_workspace(sp_coords.device) - 8 * n_corners
             points = self.max_points
             while points > 65536 and points * 3072 > available:
                 points //= 2
-            chunks = v_pos.split(points)
+            if v_pos is None:
+                chunks = map(positions, corners.split(points))
+                # The lattice index only reads the first and last query of each chunk.
+                first = torch.arange(0, n_corners, points, device=corners.device)
+                last = (first + points - 1).clamp_(max=n_corners - 1)
+                queries, query_step = positions(corners[torch.stack((first, last), 1).view(-1)]), 2
+            else:
+                chunks, queries, query_step = v_pos.split(points), v_pos, points
             support = None
             lattice_index = None
             corner_table = None
@@ -177,33 +193,23 @@ class SparseFieldMeshExtractor:
                     self._vae,
                     sp_coords,
                     sp_pcd,
-                    v_pos,
+                    queries,
                     eval_grid_res,
-                    points,
+                    query_step,
                 )
-            if support is None:
-                v_sdf = torch.cat([
-                    self._field_sdf(
-                        chunk,
-                        sp_pcd=sp_pcd,
-                        sp_feats=sp_feats,
-                        corner_table=corner_table,
-                    )
-                    for chunk in chunks
-                ])
-            else:
-                v_sdf = torch.cat([
-                    self._field_sdf(
-                        chunk,
-                        sp_pcd=sp_pcd,
-                        sp_feats=sp_feats,
-                        chunk_support=support.popleft(),
-                        corner_table=corner_table,
-                        lattice_index=lattice_index,
-                    )
-                    for chunk in chunks
-                ])
-            del chunks, support, lattice_index, corner_table
+                if v_pos is None and lattice_index is None:
+                    support = None  # Other lookups need every query, so search neighbors per chunk.
+            v_sdf = torch.empty(n_corners, dtype=torch.float32, device=sp_coords.device)
+            for start, chunk in zip(range(0, n_corners, points), chunks):
+                v_sdf[start:start + points] = self._field_sdf(
+                    chunk,
+                    sp_pcd=sp_pcd,
+                    sp_feats=sp_feats,
+                    chunk_support=None if support is None else support.popleft(),
+                    corner_table=corner_table,
+                    lattice_index=lattice_index,
+                )
+            del chunks, queries, support, lattice_index, corner_table
             flush(generation=0)
 
         return v_pos, v_sdf, cube2vidx, corners, cell_coords_for_repair, cubes
@@ -212,6 +218,35 @@ class SparseFieldMeshExtractor:
         if not len(cube2vidx):
             return TriangleMesh(vertices=v_pos.new_empty((0, 3)), faces=cube2vidx.new_empty((0, 3)))
         verts, faces = fmc(v_pos, v_sdf, cube2vidx, iso=self.fmc_iso)
+        return TriangleMesh(vertices=verts, faces=faces)
+
+    def _extract_deferred(self, field: list) -> TriangleMesh:
+        """Repair and mesh without holding every corner position. Empties field so its tensors can be freed."""
+        cells, corners, v_sdf, cubes = field
+        field.clear()
+        device, grid = corners.device, self.eval_grid_res
+        cube2vidx = surface_cube_indices(cubes, corners, v_sdf, grid, self.fmc_iso)
+        del cubes
+        if self.fmc_cell_repair:
+            torch.cuda.empty_cache()
+            # Repair needs this much to start. Leave it one block: the field evaluation fragments the memory.
+            if (grid // self._cube_res) ** 3 + 256 * len(cells) > torch.cuda.mem_get_info(device)[0] * 9 // 10:
+                cube2vidx = cube2vidx.cpu()
+                cells, corners, v_sdf = cells.cpu(), corners.cpu(), v_sdf.cpu()
+                flush(generation=0)
+                cells, corners, v_sdf = cells.to(device), corners.to(device), v_sdf.to(device)
+            keys, v_sdf, added, _ = prepare_fmc_or_skip(
+                cells[:, 1:].long(), corners, None, v_sdf, torch.empty((0, 8), dtype=cube2vidx.dtype, device=device),
+                grid, self.fmc_iso,
+            )
+            if len(added):
+                corners, cube2vidx = keys, torch.cat((cube2vidx, added.to(cube2vidx.device)))
+            del keys, added
+        del cells
+        flush(generation=0)
+        verts, faces = fmc_chunked(
+            lambda ids: corner_keys_to_world(corners[ids], grid, [-1.] * 3, [1.] * 3), v_sdf, cube2vidx, self.fmc_iso,
+        )
         return TriangleMesh(vertices=verts, faces=faces)
 
     def extract(
@@ -243,29 +278,19 @@ class SparseFieldMeshExtractor:
             del sp_feats
             if batch_size == 1:
                 del sparse_feats
-            compact = False
             if cubes is not None:
-                cube2vidx = surface_cube_indices(cubes, corners, v_sdf, self.eval_grid_res, self.fmc_iso)
-                del cubes
-                # FMC uses about 320 bytes of scratch per crossing cell.
-                compact = cuda_workspace(device) + corners.nbytes < len(cube2vidx) * 320
-                if self.fmc_cell_repair:
-                    v_pos = None  # Reconstruct from the integer keys after repair.
+                field = [cells, corners, v_sdf, cubes]
+                del cells, corners, v_sdf, cubes
+                mesh = self._extract_deferred(field)
+                vertices.append(mesh.vertices)
+                faces.append(mesh.faces)
+                continue
             if self.fmc_cell_repair:
                 v_pos, v_sdf, cube2vidx, _ = prepare_fmc_or_skip(
                     cells[:, 1:].long(), corners, v_pos, v_sdf, cube2vidx,
                     self.eval_grid_res, self.fmc_iso,
                 )
-                if v_pos is None:
-                    v_pos = corner_keys_to_world(corners, self.eval_grid_res, [-1.] * 3, [1.] * 3)
             del corners, cells
-            if compact:
-                used = torch.zeros(len(v_pos), dtype=torch.bool, device=device)
-                used[cube2vidx] = True
-                idx = used.cumsum(0, dtype=torch.int32).sub_(1)
-                v_pos, v_sdf, cube2vidx = v_pos[used], v_sdf[used], idx[cube2vidx]
-                del idx, used
-                flush(generation=0)
             mesh = self._extract_fmc(v_pos, v_sdf, cube2vidx)
             vertices.append(mesh.vertices.float())
             faces.append(mesh.faces.int())

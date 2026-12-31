@@ -1,8 +1,8 @@
 {
   "id": "ad274b00-f2b1-4acc-8fae-24f18c2cb44a",
   "revision": 0,
-  "last_node_id": 6,
-  "last_link_id": 6,
+  "last_node_id": 7,
+  "last_link_id": 7,
   "nodes": [
     {
       "id": 1,
@@ -133,7 +133,7 @@
       ],
       "size": [
         360,
-        270
+        246
       ],
       "flags": {},
       "order": 3,
@@ -182,8 +182,7 @@
         "fixed",
         10,
         20,
-        3.0,
-        600000
+        3.0
       ],
       "widgets_values_named": {
         "resolution": "2048",
@@ -191,20 +190,19 @@
         "control_after_generate": "fixed",
         "steps": 10,
         "coarse_steps": 20,
-        "guidance_scale": 3.0,
-        "target_faces": 600000
+        "guidance_scale": 3.0
       }
     },
     {
-      "id": 5,
-      "type": "SaveGLB",
+      "id": 7,
+      "type": "DecimateMesh",
       "pos": [
-        1080,
+        1070,
         60
       ],
       "size": [
-        560,
-        650
+        340,
+        110
       ],
       "flags": {},
       "order": 4,
@@ -212,8 +210,52 @@
       "inputs": [
         {
           "name": "mesh",
-          "type": "MESH,FILE_3D_GLB,FILE_3D_GLTF,FILE_3D_OBJ,FILE_3D_FBX,FILE_3D_STL,FILE_3D_USDZ,FILE_3D_PLY,FILE_3D_SPLAT,FILE_3D_SPZ,FILE_3D_KSPLAT,FILE_3D_SPLAT_ANY,FILE_3D_POINT_CLOUD_ANY,FILE_3D",
+          "type": "MESH",
           "link": 5
+        }
+      ],
+      "outputs": [
+        {
+          "name": "mesh",
+          "type": "MESH",
+          "links": [
+            7
+          ]
+        }
+      ],
+      "properties": {
+        "cnr_id": "comfy-core",
+        "ver": "0.46.0",
+        "Node name for S&R": "DecimateMesh"
+      },
+      "widgets_values": [
+        600000,
+        "midpoint"
+      ],
+      "widgets_values_named": {
+        "target_face_count": 600000,
+        "placement_mode": "midpoint"
+      }
+    },
+    {
+      "id": 5,
+      "type": "SaveGLB",
+      "pos": [
+        1450,
+        60
+      ],
+      "size": [
+        560,
+        650
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "mesh",
+          "type": "MESH,FILE_3D_GLB,FILE_3D_GLTF,FILE_3D_OBJ,FILE_3D_FBX,FILE_3D_STL,FILE_3D_USDZ,FILE_3D_PLY,FILE_3D_SPLAT,FILE_3D_SPZ,FILE_3D_KSPLAT,FILE_3D_SPLAT_ANY,FILE_3D_POINT_CLOUD_ANY,FILE_3D",
+          "link": 7
         }
       ],
       "outputs": [],
@@ -303,7 +345,7 @@
       5,
       4,
       0,
-      5,
+      7,
       0,
       "MESH"
     ],
@@ -314,6 +356,14 @@
       6,
       0,
       "IMAGE"
+    ],
+    [
+      7,
+      7,
+      0,
+      5,
+      0,
+      "MESH"
     ]
   ],
   "groups": [],
